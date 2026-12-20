@@ -1,8 +1,10 @@
 // Keyboard, mouse and touch flight controls.
 //   W/S or Shift/Ctrl  throttle      ↑/↓ or mouse Y   pitch (pull = climb)
 //   A/D or ←/→         roll          Q/E               rudder
-//   B or Space         brake         G gear · C camera · P pause · H help · M mute
-// Touch: left half drag = stick, right side vertical drag = throttle.
+//   Space              drop parcel   F flaps · B brake
+//   G gear · C camera · P pause · H help · M mute
+// Touch: left half drag = stick, right side vertical drag = throttle,
+//        double-tap the right side = drop a parcel.
 import { clamp } from './random.js';
 
 export class Input {
@@ -16,13 +18,15 @@ export class Input {
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       if (!e.repeat) {
         if (k === 'g') onAction('gear');
+        else if (k === 'f') onAction('flaps');
+        else if (k === ' ') onAction('drop');
         else if (k === 'c') onAction('camera');
         else if (k === 'p' || k === 'escape') onAction('pause');
         else if (k === 'h') onAction('help');
         else if (k === 'm') onAction('mute');
         else if (k === 'r') onAction('restart');
         else if (k === 'enter') onAction('confirm');
-        else if (/^[1-6]$/.test(k)) onAction(`mission${k}`);
+        else if (/^[1-7]$/.test(k)) onAction(`mission${k}`);
       }
       this.keys.add(k);
     });
@@ -79,7 +83,7 @@ export class Input {
       pitch, roll,
       yaw: (k.has('q') ? -1 : 0) + (k.has('e') ? 1 : 0),
       throttleDelta,
-      brake: k.has('b') || k.has(' '),
+      brake: k.has('b'),
     };
   }
 }

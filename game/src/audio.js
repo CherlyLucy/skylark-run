@@ -70,6 +70,13 @@ export class SoundBank {
     if (centre) this.tone(2093, 0.5, 'triangle', 0.1, 0.14);
   }
   gear() { this.noiseBurst(0.16, 0.14, 700); this.tone(140, 0.14, 'square', 0.06, 0.05); }
+  flaps() { this.noiseBurst(0.22, 0.1, 520); this.tone(210, 0.18, 'triangle', 0.07, 0.03); }
+  drop() { this.tone(1500, 0.85, 'sine', 0.07, 0, -1050); } // parcel whistle away
+  delivered(bullseye) {
+    this.tone(bullseye ? 784 : 659, 0.3, 'triangle', 0.16);
+    this.tone(bullseye ? 1175 : 880, 0.45, 'triangle', 0.14, 0.1);
+    if (bullseye) this.tone(1568, 0.55, 'sine', 0.12, 0.2);
+  }
   touchdown(sink) { this.noiseBurst(0.28, Math.min(0.4, 0.12 + sink * 0.05), 420); }
   crash() { this.noiseBurst(0.9, 0.5, 300); this.tone(70, 0.9, 'sawtooth', 0.2, 0, -40); }
   stall() { this.tone(1180, 0.14, 'square', 0.05); }

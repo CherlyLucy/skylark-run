@@ -1,9 +1,10 @@
-// Deterministic screenshot scenes behind ?shot=play|start|win|loss&seed=N.
+// Deterministic screenshot scenes behind
+// ?shot=play|cockpit|night|storm|start|win|loss&seed=N.
 // Each stages the real game — same world, physics and renderer — then flies
 // it forward with a simple autopilot (steer for the ring, hold altitude,
 // keep cruise speed), so every frame is a moment a player could reach.
 import { clamp, angleDelta } from './random.js';
-import { EV } from './flight.js';
+import { EV, makeParcel } from './flight.js';
 
 /** One autopilot control vector toward a point in the sky. */
 export function autopilot(plane, target, cruiseSpeed = 60) {
@@ -48,11 +49,67 @@ function approachRing(game, missionIndex, ringIndex, distance, seconds) {
 
 export function stageShot(name, game) {
   if (name === 'play') {
-    // Cover shot: sunset Grand Tour, banked toward the fifth ring.
-    approachRing(game, 4, 4, 360, 1.15);
-    game.plane.roll = 0.36;
+    // Cover shot: Dawn Delivery over the coast, banked toward the third ring
+    // with a supply parcel just away under its chute, village zone ahead.
+    approachRing(game, 0, 2, 360, 1.1);
+    const { plane, world } = game;
+    plane.roll = 0.34;
+    plane.dropsHit = 1;
+    plane.parcels = 1;
+    const fwdX = Math.sin(plane.heading), fwdZ = Math.cos(plane.heading);
+    const zone = world.drops[0];
+    if (zone) {
+      zone.x = plane.x + fwdX * 520 - fwdZ * 230;
+      zone.z = plane.z + fwdZ * 520 + fwdX * 230;
+      zone.y = Math.max(3, world.heightAt(zone.x, zone.z));
+      zone.done = false;
+    }
+    if (world.drops[1]) world.drops[1].done = true;
+    const parcel = makeParcel(plane);
+    // Ahead off the right wing and below, where the chase camera sees it.
+    parcel.x += fwdX * 235 - fwdZ * 46; parcel.z += fwdZ * 235 + fwdX * 46;
+    parcel.y -= 52;
+    parcel.vx = fwdX * 16; parcel.vz = fwdZ * 16; parcel.vy = -11;
+    parcel.age = 2.4;
+    game.parcels = [parcel];
     game.screen = 'play';
-    game.message = '◎ Dead-centre pays double!';
+    game.message = '📦 Parcel away — sight on the village!';
+    game.messageAge = 0.4;
+  } else if (name === 'cockpit') {
+    // Sunset Grand Archipelago on final: lit dials, runway and PAPI ahead,
+    // gear down and full flaps for the greaser.
+    game.startMission(4, { airborne: true });
+    const { plane, world } = game;
+    world.rings.forEach((r) => { r.done = true; });
+    world.drops.forEach((z, i) => { z.done = i < 2; });
+    plane.ringIndex = world.rings.length;
+    plane.ringsHit = world.rings.length;
+    plane.centreHits = 7; plane.bestStreak = 10; plane.streak = 10;
+    plane.dropsHit = 2; plane.parcels = 1;
+    plane.x = 6; plane.z = world.runway.z - 640;
+    plane.y = world.runway.elev + 54;
+    plane.heading = 0.01; plane.pitch = -0.055; plane.roll = 0.03;
+    plane.speed = 41; plane.throttle = 0.44;
+    plane.gearDown = true; plane.flaps = 2;
+    plane.fuel = 24; plane.score = 9120;
+    game.cameraMode = 'cockpit';
+    game.screen = 'play';
+    game.message = '🛬 Final — gear down, full flaps, two-and-two';
+    game.messageAge = 0.4;
+  } else if (name === 'night') {
+    // Night Mail: lit ring ahead, village windows and the lighthouse beam.
+    approachRing(game, 3, 3, 340, 1.05);
+    game.plane.roll = -0.3;
+    game.plane.dropsHit = 1;
+    game.screen = 'play';
+    game.message = '🌙 Night Mail — trust the lit rings';
+    game.messageAge = 0.4;
+  } else if (name === 'storm') {
+    // Storm Post in the squall: rain, crosswind, low over the strait.
+    approachRing(game, 2, 3, 330, 1.0);
+    game.plane.roll = 0.42;
+    game.screen = 'play';
+    game.message = '⛈️ Squall crossing — crab into the wind';
     game.messageAge = 0.4;
   } else if (name === 'win') {
     // Sunset Grand Archipelago, home on the strip, S-grade debrief.
@@ -99,7 +156,7 @@ export function stageShot(name, game) {
     game.flyAutopilot(1.4, () => ring);
     game.screen = 'title';
     game.selected = 0;
-    game.unlocked = 5;
+    game.unlocked = 5; // every sortie open on the title cards
   }
   game.frozenTime = 12.35;
   return game;

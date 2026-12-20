@@ -3,7 +3,7 @@
 // villages, trees and clouds. Height is a pure function, so physics, renderer
 // and minimap all agree about where the ground is.
 import { makeRng, clamp, lerp } from './random.js';
-import { RING } from './config.js';
+import { RING, DROP } from './config.js';
 
 export class World {
   constructor(seed, mission) {
@@ -44,6 +44,27 @@ export class World {
         radius: RING.radius, done: false, pulse: rng() * 6.28,
       });
       px = x; pz = z;
+    }
+    // Supply-drop zones: a marked clearing by a village on an outer island.
+    // The pilot parachutes a parcel onto the orange rings (Space to drop);
+    // the sight in the renderer predicts where the chute will drift.
+    this.drops = [];
+    const dropNames = ['Gull Rock village', 'Palm Cay village', 'Turtle Bay village',
+      'Saffron village', 'Kite Reef village', 'Mango Shoal village'];
+    for (let i = 0; i < (mission.drops ?? 0); i++) {
+      let placed = null;
+      for (let tries = 0; tries < 40 && !placed; tries++) {
+        const isl = this.islands[1 + Math.floor(rng() * (this.islands.length - 1))];
+        const a = rng() * 6.283, d = isl.r * (0.25 + rng() * 0.45);
+        const x = isl.x + Math.sin(a) * d, z = isl.z + Math.cos(a) * d;
+        const h = this.heightAt(x, z);
+        if (h > 3 && h < 85 && Math.hypot(x, z + 900) > 520 &&
+            this.drops.every((o) => Math.hypot(o.x - x, o.z - z) > 650)) {
+          placed = { x, y: h, z, radius: DROP.radius, done: false,
+                     name: dropNames[i % dropNames.length], score: 0 };
+        }
+      }
+      if (placed) this.drops.push(placed);
     }
     // Balloons drift slowly; villages and trees dress the coasts.
     this.balloons = Array.from({ length: 7 }, () => ({

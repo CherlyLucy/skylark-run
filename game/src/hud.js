@@ -55,6 +55,9 @@ export function drawHud(ctx, W, H, state) {
     objective = `◎  Ring ${plane.ringIndex + 1} of ${world.rings.length}   ·   ${dist} m`;
   } else if (!plane.onGround || !plane.airborneOnce) objective = '🛬  Bring her home — land on the strip';
   else objective = '✓  Home safe';
+  if (world.drops.length && !plane.crashed) {
+    objective += `   ·   📦 ${plane.dropsHit}/${world.drops.length} delivered`;
+  }
   text(ctx, objective, W / 2, 119, 22, ring ? PALETTE.ringNext : PALETTE.accent, 'center', 800);
   // Ring pips.
   world.rings.forEach((r, i) => {
@@ -65,10 +68,10 @@ export function drawHud(ctx, W, H, state) {
   });
 
   // --- score / clock / wind (top corners) --------------------------------
-  panel(ctx, 16, 14, 218, 96);
+  panel(ctx, 16, 14, 242, 96);
   text(ctx, 'SCORE', 34, 36, 14, PALETTE.muted, 'left', 800);
   text(ctx, plane.score.toLocaleString('en-US'), 34, 66, 36, PALETTE.text, 'left', 900);
-  text(ctx, `◎ ${plane.ringsHit}/${world.rings.length} rings · streak ×${plane.streak}`, 34, 95, 15, PALETTE.muted);
+  text(ctx, `◎ ${plane.ringsHit}/${world.rings.length} rings · ×${plane.streak} · 📦 ${plane.parcels} aboard`, 34, 95, 14.5, PALETTE.muted);
   panel(ctx, W - 234, 14, 218, 96);
   text(ctx, mission.id === 'free' ? 'FREE FLIGHT' : 'TIME LEFT', W - 34, 36, 14, PALETTE.muted, 'right', 800);
   text(ctx, mission.id === 'free' ? '∞' : formatTime(timeLeft), W - 34, 66, 36,
@@ -101,8 +104,8 @@ export function drawHud(ctx, W, H, state) {
     mission.fuel > 500 ? 'FULL' : `${Math.ceil(plane.fuel)}`);
   gauge(ctx, 220, H - 62, 150, 'HULL', 1 - plane.damage / 100,
     plane.damage > 55 ? PALETTE.bad : PALETTE.good, `${Math.round(100 - plane.damage)}%`);
-  text(ctx, `G ${plane.gForce.toFixed(1)}   GEAR ${plane.gearDown ? '▼ DOWN' : '▲ UP'}`,
-    294, H - 30, 15, plane.gearDown ? PALETTE.good : PALETTE.accent, 'center', 800);
+  text(ctx, `G ${plane.gForce.toFixed(1)}   GEAR ${plane.gearDown ? '▼ DOWN' : '▲ UP'}   FLAPS ${['▲ UP', '▽ APPR', '▼ FULL'][plane.flaps]}`,
+    294, H - 30, 14.5, plane.gearDown ? PALETTE.good : PALETTE.accent, 'center', 800);
 
   // --- minimap (bottom right) ---------------------------------------------
   drawMinimap(ctx, W - 252, H - 252, 236, state);
@@ -135,7 +138,9 @@ export function drawHud(ctx, W, H, state) {
   // --- warnings + toast -----------------------------------------------------
   if (plane.stalled) banner(ctx, W, H * 0.30, '⚠ STALL — nose down, add power', PALETTE.bad);
   else if (plane.fuel <= 0 && mission.fuel <= 500) banner(ctx, W, H * 0.30, '⛽ TANKS DRY — glide her home', PALETTE.bad);
-  else if (!plane.gearDown && !ring && plane.groundClearance < 90 && !plane.onGround) {
+  else if (plane.flaps > 0 && plane.speed > 69 && !plane.onGround) {
+    banner(ctx, W, H * 0.30, '⚠ FLAP OVERSPEED — press F, slow down', PALETTE.bad);
+  } else if (!plane.gearDown && !ring && plane.groundClearance < 90 && !plane.onGround) {
     banner(ctx, W, H * 0.30, '⚠ GEAR UP — press G', PALETTE.accent);
   } else if (plane.onGround && !plane.airborneOnce) {
     banner(ctx, W, H * 0.30, 'W full throttle · pull ↓ at 60 kt to rotate', PALETTE.text);
@@ -231,7 +236,7 @@ function drawMinimap(ctx, x, y, size, state) {
   ctx.beginPath(); ctx.roundRect(x + 4, y + 4, size - 8, size - 8, 11); ctx.clip();
   ctx.fillStyle = 'rgba(16,74,104,0.9)'; ctx.fillRect(x, y, size, size);
   for (const isl of world.islands) {
-    ctx.fillStyle = isl.h > 150 ? '#7d8a6a' : '#4d9a4e';
+    ctx.fillStyle = isl.h > 150 ? '#6f9a58' : isl.h > 90 ? '#4d9a4e' : '#57a653';
     ctx.beginPath(); ctx.arc(mx(isl.x), my(isl.z), isl.r * scale * 0.92, 0, 6.283); ctx.fill();
     ctx.fillStyle = 'rgba(227,205,150,0.85)';
     ctx.beginPath(); ctx.arc(mx(isl.x), my(isl.z), isl.r * scale * 0.99, 0, 6.283);
@@ -249,6 +254,14 @@ function drawMinimap(ctx, x, y, size, state) {
     ctx.beginPath(); ctx.arc(mx(ring.x), my(ring.z), i === plane.ringIndex ? 6.5 : 4.6, 0, 6.283); ctx.fill();
     ctx.strokeStyle = '#0b1622'; ctx.lineWidth = 1.6; ctx.stroke();
   });
+  // Supply-drop zones: orange squares, green once delivered.
+  for (const zone of world.drops ?? []) {
+    ctx.fillStyle = zone.done ? PALETTE.good : '#ffb35c';
+    ctx.strokeStyle = '#0b1622'; ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(mx(zone.x) - 5, my(zone.z) - 5, 10, 10, 3);
+    ctx.fill(); ctx.stroke();
+  }
   // Runway.
   ctx.fillStyle = '#eef7ff';
   ctx.fillRect(mx(world.runway.x) - 2.4, my(world.runway.z) - 13, 4.8, 26);
@@ -285,22 +298,23 @@ export function drawTitle(ctx, W, H, state) {
   ctx.fillStyle = PALETTE.accent;
   ctx.fillText('RUN', 58, 240);
   text(ctx, 'Thread the delivery rings over eleven islands,', 58, 306, 24, '#eaf6ff', 'left', 650);
-  text(ctx, 'mind the wind and the tank — then grease the landing.', 58, 338, 24, '#eaf6ff', 'left', 650);
+  text(ctx, 'parachute parcels to the villages, mind the wind', 58, 338, 24, '#eaf6ff', 'left', 650);
+  text(ctx, 'and the tank — then grease the landing.', 58, 370, 24, '#eaf6ff', 'left', 650);
   // Controls card.
-  panel(ctx, 56, 374, 470, 196);
+  panel(ctx, 56, 398, 520, 188);
   const rows = [
     ['W / S', 'throttle'], ['↓ pull · ↑ push', 'pitch (or mouse)'],
     ['A / D · ← →', 'bank & turn'], ['Q / E', 'rudder'],
-    ['G gear · B brake', 'C camera · P pause · H help'],
+    ['Space drop · F flaps', 'G gear · B brake · C camera'],
   ];
   rows.forEach(([k, v], i) => {
-    text(ctx, k, 80, 402 + i * 34, 18.5, PALETTE.accent, 'left', 850);
-    text(ctx, v, 268, 402 + i * 34, 18.5, PALETTE.text, 'left', 600);
+    text(ctx, k, 80, 424 + i * 33, 18.5, PALETTE.accent, 'left', 850);
+    text(ctx, v, 318, 424 + i * 33, 18.5, PALETTE.text, 'left', 600);
   });
   // Mission cards along the bottom.
   const regions = [];
-  const cardW = Math.min(196, (W - 90) / 6 - 10), cardH = 172;
-  const startX = (W - (cardW * 6 + 50)) / 2, y = H - cardH - 26;
+  const cardW = Math.min(196, (W - 90) / MISSIONS.length - 10), cardH = 172;
+  const startX = (W - (cardW * MISSIONS.length + 10 * (MISSIONS.length - 1))) / 2, y = H - cardH - 26;
   MISSIONS.forEach((m, i) => {
     const x = startX + i * (cardW + 10);
     const locked = i > unlocked && m.id !== 'free';
@@ -310,17 +324,17 @@ export function drawTitle(ctx, W, H, state) {
     ctx.beginPath(); ctx.roundRect(x, y, cardW, cardH, 16); ctx.fill(); ctx.stroke();
     const ink = i === selected ? '#23180a' : PALETTE.text;
     const sub = i === selected ? '#5c4514' : PALETTE.muted;
-    text(ctx, locked ? '🔒' : ['🌅', '🏝️', '⛈️', '🌙', '🌇', '🕊️'][i], x + 16, y + 30, 27, ink, 'left', 900);
+    text(ctx, locked ? '🔒' : ['🌅', '🏝️', '⛈️', '🌙', '🌇', '🛟', '🕊️'][i], x + 16, y + 30, 27, ink, 'left', 900);
     text(ctx, (m.name.split('· ')[1] ?? m.name).replace('Grand Archipelago', 'Grand Tour'), x + 16, y + 64, 18.5, ink, 'left', 900);
     wrapText(ctx, locked ? 'Finish the previous sortie to unlock.' : m.brief,
       x + 16, y + 88, cardW - 30, 14.5, sub, 3);
     const best = bests[m.id];
     text(ctx, best ? `★ best ${best.score.toLocaleString('en-US')} · ${best.grade}` :
-      `${m.rings} rings · ${m.id === 'free' ? '∞' : formatTime(m.time)}`,
+      `${m.rings} rings · 📦${m.drops} · ${m.id === 'free' ? '∞' : formatTime(m.time)}`,
       x + 16, y + cardH - 20, 14.5, sub, 'left', 800);
     regions.push({ x, y, w: cardW, h: cardH, action: `mission${i + 1}` });
   });
-  text(ctx, 'Click a sortie (or press 1–6), then ENTER to take off',
+  text(ctx, 'Click a sortie (or press 1–7), then ENTER to take off',
     W / 2, y - 28, 20, '#ffffff', 'center', 850);
   return regions;
 }
@@ -359,6 +373,7 @@ export function drawDebrief(ctx, W, H, state) {
   }
   const rows = [
     ['Rings threaded', `${plane.ringsHit} / ${state.ringTotal}  (${plane.centreHits} dead-centre)`],
+    ['Parcels delivered', `${plane.dropsHit} / ${state.dropTotal ?? 0}  (+${plane.dropScore})`],
     ['Best streak', `×${plane.bestStreak}`],
     ['Landing', plane.landing ? `${plane.landing.quality} · ${Math.round(plane.landing.sink * 197)} ft/min · +${plane.landing.points}` : '—'],
     ['Fuel remaining', mission.fuel > 500 ? '—' : `${Math.ceil(plane.fuel)} units`],
@@ -366,11 +381,11 @@ export function drawDebrief(ctx, W, H, state) {
     ['Time', formatTime(timeUsed)],
   ];
   rows.forEach(([k, v], i) => {
-    text(ctx, k, x + 52, y + 172 + i * 41, 20, PALETTE.muted, 'left', 700);
-    text(ctx, v, x + w - 52, y + 172 + i * 41, 20, PALETTE.text, 'right', 800);
+    text(ctx, k, x + 52, y + 164 + i * 38, 20, PALETTE.muted, 'left', 700);
+    text(ctx, v, x + w - 52, y + 164 + i * 38, 20, PALETTE.text, 'right', 800);
   });
   if (!won && reason) {
-    wrapText(ctx, reason, x + 52, y + 416, w - 104, 19, '#ffd9d4', 2);
+    wrapText(ctx, reason, x + 52, y + 442, w - 104, 19, '#ffd9d4', 2);
   }
   text(ctx, 'SCORE', x + 52, y + h - 78, 15, PALETTE.muted, 'left', 850);
   text(ctx, plane.score.toLocaleString('en-US'), x + 52, y + h - 42, 38, PALETTE.accent, 'left', 900);
@@ -403,12 +418,14 @@ export function drawOverlay(ctx, W, H, kind) {
     'Speed is energy: climbing bleeds it, diving buys it back.',
     'Bank with A/D to turn; Q/E rudder tightens the turn.',
     'Thread each glowing ring in order — dead-centre pays double.',
+    'Space drops a parcel: put the orange sight on a village ring.',
+    'F cycles flaps for slow, steep approaches — not at speed!',
     'Watch the tank: full throttle drinks, cruise sips.',
     'Slow + nose-up = stall. Nose down, add power, recover.',
-    'Land: gear down (G), lined up, gentle sink, brake with B.',
+    'Land: gear down (G), flaps set, gentle sink, brake with B.',
     'C cycles chase / cockpit / tower cameras. M mutes.',
     'Touch: left thumb is the stick, right thumb is the throttle.',
   ];
-  lines.forEach((line, i) => text(ctx, line, x + 48, y + 112 + i * 46, 20.5, PALETTE.text, 'left', 620));
+  lines.forEach((line, i) => text(ctx, line, x + 48, y + 106 + i * 40, 20, PALETTE.text, 'left', 620));
   text(ctx, 'H or Esc to close', W / 2, y + h - 36, 17, PALETTE.muted, 'center', 750);
 }

@@ -4,7 +4,7 @@
 // simulation, synthesized sound, localStorage bests and unlocks.
 import { MISSIONS, STEP, BEST_KEY, UNLOCK_KEY } from './config.js';
 import { World } from './world.js';
-import { Plane, EV } from './flight.js';
+import { Plane, EV, makeParcel, stepParcel } from './flight.js';
 import { Renderer } from './render.js';
 import { drawHud, drawTitle, drawDebrief, drawOverlay } from './hud.js';
 import { Input } from './input.js';
@@ -35,6 +35,8 @@ const game = {
   message: '',
   messageAge: 99,
   particles: [],
+  parcels: [],      // supply parcels currently falling under parachutes
+  dropCooldown: 0,
   clickRegions: [],
   bests: loadJson(BEST_KEY, {}),
   unlocked: loadJson(UNLOCK_KEY, 0),
@@ -53,6 +55,8 @@ const game = {
     this.timeLeft = this.mission.time;
     this.timeUsed = 0;
     this.particles = [];
+    this.parcels = [];
+    this.dropCooldown = 0;
     this.message = ''; this.messageAge = 99;
     this.won = false; this.reason = ''; this.endTimer = 0;
     this.cameraMode = 'chase';
@@ -73,12 +77,26 @@ const game = {
     };
   },
 
+  /** Drop one supply parcel from the belly hatch. Returns true if it went. */
+  dropParcel() {
+    const plane = this.plane;
+    if (this.screen !== 'play' || plane.onGround || plane.crashed ||
+        plane.parcels <= 0 || this.dropCooldown > 0) return false;
+    plane.parcels--;
+    this.dropCooldown = 0.9;
+    this.parcels.push(makeParcel(plane));
+    sound.drop();
+    this.say(`📦 Parcel away — ${plane.parcels} left in the hold`);
+    return true;
+  },
+
   /** Advance the simulation one fixed step with a control vector. */
   simulate(dt, input) {
     const wind = this.wind();
     const ev = this.plane.step(dt, input, wind, this.mission, this.rng);
     this.world.update(dt, wind.x, wind.z, this.time);
     this.handleEvents(ev);
+    this.updateParcels(dt, wind);
     this.updateParticles(dt);
     // Exhaust puffs scale with throttle.
     if (this.plane.throttle > 0.15 && this.rng() < 0.75) {
@@ -90,6 +108,43 @@ const game = {
       });
     }
     return ev;
+  },
+
+  /** Falling parcels: chute physics, then score the touchdown on a zone. */
+  updateParcels(dt, wind) {
+    this.dropCooldown = Math.max(0, this.dropCooldown - dt);
+    for (const parcel of this.parcels) {
+      const wasFalling = !parcel.landed;
+      if (parcel.landed) parcel.age += dt;
+      stepParcel(parcel, dt, wind, this.world);
+      if (wasFalling && parcel.landed && this.screen === 'play') {
+        const plane = this.plane;
+        plane.score += parcel.score;
+        plane.dropScore += parcel.score;
+        if (parcel.zone) {
+          plane.dropsHit++;
+          sound.delivered(parcel.score >= 900);
+          this.say(parcel.score >= 900
+            ? `🎯 Bullseye at ${parcel.zone.name}! +${parcel.score}`
+            : `📦 Delivered to ${parcel.zone.name} — ${Math.round(parcel.missBy)} m from centre, +${parcel.score}`);
+        } else if (parcel.score > 0) {
+          this.say(`📦 Close — ${Math.round(parcel.missBy)} m short of the rings, +${parcel.score}`);
+        } else {
+          this.say('📦 That parcel is feeding the gulls. Watch the orange sight.');
+        }
+        for (let i = 0; i < 22; i++) {
+          this.particles.push({
+            x: parcel.x + (this.rng() - 0.5) * 8, y: parcel.y + this.rng() * 5,
+            z: parcel.z + (this.rng() - 0.5) * 8,
+            vx: (this.rng() - 0.5) * 6, vy: 2.5 + this.rng() * 3, vz: (this.rng() - 0.5) * 6,
+            age: 0, life: 1.0, size: 0.55,
+            colour: parcel.zone ? '#ffb35c' : '#cfd8de', alpha: 0.9,
+          });
+        }
+      }
+    }
+    // Landed parcels stay visible on the ground a while, then fade out.
+    this.parcels = this.parcels.filter((p) => !p.landed || p.age < 26);
   },
 
   flyAutopilot(seconds, targetFn) {
@@ -261,6 +316,8 @@ const game = {
     renderer.drawScene({
       world: this.world, plane: this.plane, mission: this.mission,
       time: renderTime, cameraMode: this.cameraMode, particles: this.particles,
+      parcels: this.parcels, wind: this.wind(),
+      showSight: this.screen === 'play',
     });
     this.clickRegions = [];
     if (this.screen === 'title') {
@@ -270,6 +327,7 @@ const game = {
       if (this.screen === 'win' || this.screen === 'loss') {
         this.clickRegions = drawDebrief(ctx, W, H, {
           ...this, ringTotal: this.world.rings.length,
+          dropTotal: this.world.drops.length,
         });
       } else if (this.screen === 'pause' || this.screen === 'help') {
         drawOverlay(ctx, W, H, this.screen);
@@ -298,7 +356,7 @@ function act(action, event) {
     if (region) act(region.action);
     return;
   }
-  if (/^mission[1-6]$/.test(action)) {
+  if (/^mission[1-7]$/.test(action)) {
     const index = Number(action.slice(7)) - 1;
     if (index > game.unlocked && MISSIONS[index].id !== 'free') {
       sound.click();
@@ -347,6 +405,17 @@ function act(action, event) {
         sound.gear();
         game.say(game.plane.gearDown ? '▼ Gear down — three greens' : '▲ Gear up — clean and quick');
       }
+      break;
+    case 'flaps':
+      if (game.screen === 'play') {
+        const setting = game.plane.cycleFlaps();
+        sound.flaps();
+        game.say(['▲ Flaps up — clean wing', '▽ Approach flaps — slower, draggier',
+                  '▼ Full flaps — steep and slow, mind the speed'][setting]);
+      }
+      break;
+    case 'drop':
+      game.dropParcel();
       break;
     case 'camera': {
       const modes = ['chase', 'cockpit', 'tower'];

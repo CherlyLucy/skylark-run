@@ -3,9 +3,67 @@
 // Arcade-honest: speed is energy — climb bleeds it, dive buys it back,
 // bank turns you, and slow + nose-up stalls. Events bubble up for sound/score.
 import { clamp, angleDelta } from './random.js';
-import { PLANE, WORLD } from './config.js';
+import { PLANE, WORLD, DROP } from './config.js';
 
-export const EV = { LIFTOFF: 1, TOUCHDOWN: 2, CRASH: 4, STALL: 8, RING: 16, GEAR: 32, SCRAPE: 64 };
+export const EV = { LIFTOFF: 1, TOUCHDOWN: 2, CRASH: 4, STALL: 8, RING: 16, GEAR: 32, SCRAPE: 64, DROP: 128 };
+
+/** A supply parcel under a parachute: thrown forward at aircraft speed, then
+ *  the canopy bites, it slows to a gentle sink and drifts with the wind. */
+export function makeParcel(plane) {
+  return {
+    x: plane.x, y: plane.y - 2.4, z: plane.z,
+    vx: Math.sin(plane.heading) * plane.speed,
+    vy: Math.min(plane.vy, 0),
+    vz: Math.cos(plane.heading) * plane.speed,
+    age: 0, landed: false, score: 0, zone: null, missBy: Infinity,
+  };
+}
+
+/** Advance one parcel; on touchdown score it against the nearest drop zone. */
+export function stepParcel(parcel, dt, wind, world) {
+  if (parcel.landed) return parcel;
+  parcel.age += dt;
+  const canopy = clamp(parcel.age / 1.1, 0, 1); // chute opens over ~1 s
+  const drag = 0.22 + canopy * 0.85;
+  parcel.vx += (wind.x - parcel.vx) * drag * dt;
+  parcel.vz += (wind.z - parcel.vz) * drag * dt;
+  const sinkTarget = -12.5 * canopy - 2;
+  parcel.vy += clamp(sinkTarget - parcel.vy, -14 * dt, 14 * dt);
+  parcel.x += parcel.vx * dt;
+  parcel.z += parcel.vz * dt;
+  parcel.y += parcel.vy * dt;
+  const ground = Math.max(0, world.heightAt(parcel.x, parcel.z));
+  if (parcel.y <= ground + 0.6) {
+    parcel.y = ground + 0.6;
+    parcel.landed = true;
+    let best = null, bestD = Infinity;
+    for (const zone of world.drops) {
+      if (zone.done) continue;
+      const d = Math.hypot(parcel.x - zone.x, parcel.z - zone.z);
+      if (d < bestD) { bestD = d; best = zone; }
+    }
+    parcel.missBy = bestD;
+    if (best && bestD <= DROP.bullseye) parcel.score = DROP.points;
+    else if (best && bestD <= zoneRadius(best)) {
+      parcel.score = 200 + Math.round(550 * (1 - bestD / zoneRadius(best)));
+    } else if (best && bestD <= DROP.nearMiss) parcel.score = 150;
+    if (best && bestD <= zoneRadius(best)) {
+      best.done = true; best.score = parcel.score; parcel.zone = best;
+    }
+  }
+  return parcel;
+}
+function zoneRadius(zone) { return zone.radius ?? DROP.radius; }
+
+/** Where a parcel dropped right now would land — the pilot's drop sight. */
+export function predictImpact(plane, wind, world) {
+  const ghost = makeParcel(plane);
+  // Copy the zones: the ghost must never mark a real zone delivered.
+  const probe = { drops: world.drops.map((z) => ({ ...z })),
+                  heightAt: (x, z) => world.heightAt(x, z) };
+  for (let t = 0; t < 30 && !ghost.landed; t += 0.08) stepParcel(ghost, 0.08, wind, probe);
+  return { x: ghost.x, y: ghost.y, z: ghost.z };
+}
 
 export class Plane {
   constructor(world, mission) {
@@ -24,7 +82,12 @@ export class Plane {
     this.landing = null; this.crashed = false; this.crashReason = '';
     this.ringIndex = 0; this.score = 0; this.ringsHit = 0; this.centreHits = 0;
     this.bestStreak = 0; this.streak = 0; this.time = 0;
+    this.flaps = 0; // 0 up, 1 approach, 2 full — lift and drag for slow flight
+    this.parcels = (mission.drops ?? 0) + 1; // one spare for a missed drop
+    this.dropsHit = 0; this.dropScore = 0;
   }
+  /** Stall speed with the current flap setting, m/s. */
+  get stallSpeed() { return PLANE.stallSpeed - this.flaps * 4; }
   get altitude() { return this.y; }
   get groundClearance() { return this.y - Math.max(0, this.world.heightAt(this.x, this.z)); }
   get knots() { return this.speed * 1.944; }
@@ -59,17 +122,23 @@ export class Plane {
     }
     // --- energy ---------------------------------------------------------
     const thrust = this.throttle * (5.2 + this.speed * 0.108) * (this.fuel > 0 ? 1 : 0);
-    const drag = 0.00155 * this.speed * this.speed * (1 + (this.gearDown ? PLANE.gearDrag : 0)) +
+    const drag = 0.00155 * this.speed * this.speed *
+      (1 + (this.gearDown ? PLANE.gearDrag : 0) + this.flaps * 0.24) +
       Math.abs(Math.sin(this.roll)) * 0.55;
+    // Flaps overspeed: above ~135 kt the hinges complain and paint suffers.
+    if (this.flaps > 0 && this.speed > 69 && !this.onGround) {
+      this.damage += dt * 2.4; ev |= EV.SCRAPE;
+      if (this.damage >= 100) return this.crash('The flaps tore away at speed and she rolled in.', ev);
+    }
     const gravityAlongPath = -Math.sin(this.pitch) * PLANE.gravity * (this.onGround ? 0.25 : 1);
     this.speed = clamp(this.speed + (thrust - drag + gravityAlongPath) * dt, 0, 132);
     if (input.brake) this.speed = Math.max(0, this.speed - (this.onGround ? 13 : 6.5) * dt);
     this.fuel = Math.max(0, this.fuel - this.throttle * PLANE.fuelBurn * dt *
       (mission.fuel > 500 ? 0 : 1));
     // --- lift, stall, vertical -----------------------------------------
-    const liftFactor = clamp((this.speed - 13) / (PLANE.stallSpeed - 13), 0, 1.25);
+    const liftFactor = clamp((this.speed - 13) / (this.stallSpeed - 13), 0, 1.25);
     const wasStalled = this.stalled;
-    this.stalled = !this.onGround && this.speed < PLANE.stallSpeed && this.pitch > 0.06;
+    this.stalled = !this.onGround && this.speed < this.stallSpeed && this.pitch > 0.06;
     if (this.stalled && !wasStalled) ev |= EV.STALL;
     let targetVy = clamp(Math.sin(this.pitch) * this.speed * liftFactor * 0.78, -16, 15);
     if (!this.onGround && liftFactor < 1) targetVy -= (1 - liftFactor) * 11;
@@ -161,5 +230,10 @@ export class Plane {
     if (this.onGround) return false;
     this.gearDown = !this.gearDown;
     return true;
+  }
+  /** Cycle flaps up → approach → full → up. Returns the new setting. */
+  cycleFlaps() {
+    this.flaps = (this.flaps + 1) % 3;
+    return this.flaps;
   }
 }
